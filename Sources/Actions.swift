@@ -105,12 +105,18 @@ extension Scanner {
         return Move(source: item.path, destination: destination, identity: identity)
     }
 
+    // Report sections describe discovery, not the identity of the selected bundle.
+    func matchesTrashedBundle(_ item: Finding, at newPath: String? = nil) -> Bool {
+        guard item.action == .deleteApp, let identity = item.identity,
+              let current = trashedBundle(newPath ?? item.path) else { return false }
+        return current.identity == identity && current.target == item.target
+    }
+
     private func removeProtectedApp(_ item: Finding, using operation: ((Finding) throws -> Void)?) throws {
         guard let operation = operation else {
             throw Issue("보호된 앱입니다. 관리자 인증을 선택하거나 Finder에서 해당 앱만 즉시 삭제하세요.")
         }
-        guard let current = trashedBundle(item.path), current.identity == item.identity,
-              current.target == item.target else {
+        guard matchesTrashedBundle(item) else {
             throw Issue("선택한 앱이 변경되었습니다. 다시 검사해 주세요.")
         }
         try operation(item)
@@ -123,8 +129,7 @@ extension Scanner {
                          needsAuthorization: (String) -> Bool = ProtectedRemoval.required,
                          authorizedRemove: ((Finding) throws -> Void)? = nil,
                          stage: (String, String) throws -> Void = Move.relocate) throws {
-        guard item.action == .deleteApp, item.identity != nil,
-              trashedBundle(item.path) == item else {
+        guard matchesTrashedBundle(item) else {
             throw Issue("앱 위치나 내용이 바뀌었습니다. 다시 검사해 주세요.")
         }
         if needsAuthorization(item.path) {
@@ -146,8 +151,9 @@ extension Scanner {
             return
         }
         do {
-            guard let check = trashedBundle(staged), check.identity == item.identity,
-                  check.target == item.target else { throw Issue("선택한 앱이 교체되었습니다.") }
+            guard matchesTrashedBundle(item, at: staged) else {
+                throw Issue("선택한 앱이 교체되었습니다.")
+            }
             try files.removeItem(atPath: staged)
         } catch {
             do {

@@ -96,12 +96,33 @@ struct Scanner {
         return roots.contains { path.hasPrefix($0 + "/") }
     }
 
-    func brokenLink(_ path: String, section: Section) -> Finding? {
+    // ENOENT below an unresolved directory link can mean a disconnected volume.
+    private func missingLocalFile(_ path: String) -> Bool {
+        guard local(path), FileState.read(path) == .absent else { return false }
+        var parent = (path as NSString).deletingLastPathComponent
+        while parent != "/" {
+            switch FileState.read(parent) {
+            case .absent:
+                parent = (parent as NSString).deletingLastPathComponent
+            case .folder:
+                return true
+            case .link, .regular, .other:
+                return false
+            }
+        }
+        return false
+    }
+
+    private func missingLinkTarget(_ path: String) -> String? {
         guard let raw = try? files.destinationOfSymbolicLink(atPath: path) else { return nil }
         let parent = (path as NSString).deletingLastPathComponent
         let target = raw.hasPrefix("/") ? raw : parent + "/" + raw
-        guard local(target), FileState.read(target) == .absent,
-              FileState.read(path, follow: true) == .absent else { return nil }
+        guard missingLocalFile(target), FileState.read(path, follow: true) == .absent else { return nil }
+        return target
+    }
+
+    func brokenLink(_ path: String, section: Section) -> Finding? {
+        guard let target = missingLinkTarget(path) else { return nil }
         return Finding(section: section, action: .trash, path: path,
                        reason: "연결 대상이 사라져 링크만 휴지통으로 옮길 수 있습니다.", target: target, identity: try? Move.Identity(path))
     }
@@ -125,10 +146,13 @@ struct Scanner {
         let state = FileState.read(path)
         if state == .link { return brokenLink(path, section: section) }
         guard state == (section == .apps ? .folder : .regular),
-              let program = executable(path, section: section),
-              local(program), FileState.read(program, follow: true) == .absent
-        else { return nil }
+              let program = executable(path, section: section) else { return nil }
         let link = FileState.read(program) == .link
+        if link {
+            guard local(program), missingLinkTarget(program) != nil else { return nil }
+        } else {
+            guard missingLocalFile(program) else { return nil }
+        }
         let action: Action = section == .login && !link ? .trash : .review
         return Finding(section: section, action: action, path: path,
                        reason: "실행 파일을 찾을 수 없습니다.", target: program, identity: try? Move.Identity(path))

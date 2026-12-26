@@ -29,9 +29,7 @@ enum ProtectedRemoval {
     }
 
     static func arguments(for item: Finding) throws -> [String] {
-        guard let identity = item.identity, item.action == .deleteApp,
-              let current = Scanner().trashedBundle(item.path),
-              current.identity == identity, current.target == item.target else {
+        guard let identity = item.identity, Scanner().matchesTrashedBundle(item) else {
             throw Issue("선택한 휴지통 앱이 바뀌었습니다. 다시 검사하세요.")
         }
         let info = try Move.Identity(item.path + "/Contents/Info.plist")

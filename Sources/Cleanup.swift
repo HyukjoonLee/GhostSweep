@@ -76,7 +76,7 @@ extension Scanner {
                     result.details.append("직접 확인 · " + item.path)
                 }
             } catch {
-                if item.action == .deleteApp, trashedBundle(item.path) == item {
+                if matchesTrashedBundle(item) {
                     result.manualDeletes.append(item.path)
                 }
                 result.details.append("처리 중 오류 · \(item.path)\n\(error.localizedDescription)")

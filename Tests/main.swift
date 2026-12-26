@@ -60,6 +60,34 @@ func exercise() throws {
     try service(plist, program: "/Volumes/Disconnected/Tool")
     precondition(scanner.inspect(plist, section: .login) == nil)
 
+    // A missing executable can become reachable again when its external disk mounts.
+    let external = apps + "/External.app"
+    let offline = "/Volumes/Detached-" + UUID().uuidString + "/External.app"
+    let program = external + "/Contents/MacOS/External"
+    try service(plist, program: program)
+    let beforeLink = scanner.inspect(plist, section: .login)!
+    precondition(beforeLink.action == .trash)
+    try fm.createSymbolicLink(atPath: external, withDestinationPath: offline)
+    precondition(scanner.inspect(external, section: .apps) == nil)
+    precondition(scanner.inspect(plist, section: .login) == nil)
+    mustFail { _ = try scanner.moveToTrash(beforeLink) }
+    precondition(FileState.read(plist) == .regular)
+    let chained = apps + "/Chained.app"
+    try fm.createSymbolicLink(atPath: chained, withDestinationPath: external)
+    try service(plist, program: chained + "/Contents/MacOS/External")
+    precondition(scanner.inspect(plist, section: .login) == nil)
+    let executableLink = apps + "/Helper"
+    try fm.createSymbolicLink(atPath: executableLink, withDestinationPath: offline + "/tool")
+    try service(plist, program: executableLink)
+    precondition(scanner.inspect(plist, section: .login) == nil)
+    try fm.removeItem(atPath: executableLink)
+    try fm.createSymbolicLink(atPath: executableLink, withDestinationPath: apps + "/GoneTool")
+    precondition(scanner.inspect(plist, section: .login)?.action == .review)
+
+    let externalAgent = agents + "/external.plist"
+    try fm.createSymbolicLink(atPath: externalAgent, withDestinationPath: external + "/agent.plist")
+    precondition(scanner.inspect(externalAgent, section: .login) == nil)
+
     let url = URL(fileURLWithPath: apps + "/Gone App.app", isDirectory: true)
     let ls = "path: \(url.path) (0xDEAD)\npath: \(url.path) (0x1)\npath: \(apps)/Old.app (0x20)"
     let btm = "    URL: \(url.absoluteString)\n URL: Contents/Library/LoginItems/Helper.app"
@@ -108,6 +136,35 @@ func exercise() throws {
     try encoded.write(to: URL(fileURLWithPath: bundle + "/Contents/Info.plist"))
     let lsRecord = "path: \(bundle) (0x10)"
     let loginRecord = "URL: " + URL(fileURLWithPath: bundle).absoluteString
+    // This bundle has only a background record, with no LaunchServices entry.
+    let loginOnlyPath = home + "/.Trash/Background Only.app"
+    try fm.copyItem(atPath: bundle, toPath: loginOnlyPath)
+    let loginOnlyURL = URL(fileURLWithPath: loginOnlyPath).absoluteString
+    var loginOnly = Report()
+    scanner.addRecords("URL: " + loginOnlyURL, background: true, report: &loginOnly)
+    let loginItem = loginOnly.uniqueItems[0]
+    precondition(loginItem.section == .login && loginItem.action == .deleteApp)
+    let contents = loginOnlyPath + "/Contents"
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: contents)
+    var requested = false
+    let fallback = scanner.clean([loginItem], authorizedRemove: { item in
+        precondition(item == loginItem)
+        requested = true
+        throw Issue("취소")
+    }, readRegistry: { "" }, rescan: { Report() })
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: contents)
+    precondition(requested && fallback.manualDeletes == [loginOnlyPath])
+    let changed = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "changed.app"]
+    let changedData = try PropertyListSerialization.data(fromPropertyList: changed, format: .xml, options: 0)
+    let loginInfo = URL(fileURLWithPath: loginOnlyPath + "/Contents/Info.plist")
+    try changedData.write(to: loginInfo)
+    let stale = scanner.clean([loginItem], readRegistry: { "" }, rescan: { Report() })
+    precondition(stale.manualDeletes.isEmpty && FileState.read(loginOnlyPath) == .folder)
+    try encoded.write(to: loginInfo)
+    try scanner.deleteFromTrash(loginItem, needsAuthorization: { _ in false })
+    precondition(FileState.read(loginOnlyPath) == .absent)
+    precondition(FileState.read(bundle) == .folder)
+
     var candidates = Report()
     scanner.addRecords(lsRecord, background: false, report: &candidates)
     scanner.addRecords(loginRecord, background: true, report: &candidates)
