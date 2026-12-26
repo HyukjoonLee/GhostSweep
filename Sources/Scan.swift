@@ -113,10 +113,12 @@ struct Scanner {
         return false
     }
 
-    private func missingLinkTarget(_ path: String) -> String? {
+    private func missingLinkTarget(_ path: String, forReview: Bool = false) -> String? {
         guard let raw = try? files.destinationOfSymbolicLink(atPath: path) else { return nil }
         let parent = (path as NSString).deletingLastPathComponent
-        let target = raw.hasPrefix("/") ? raw : parent + "/" + raw
+        let joined = raw.hasPrefix("/") ? raw : parent + "/" + raw
+        // Normalize relative paths such as Homebrew's ../Cellar only for review, never for trashing.
+        let target = forReview ? URL(fileURLWithPath: joined).standardized.path : joined
         guard missingLocalFile(target), FileState.read(path, follow: true) == .absent else { return nil }
         return target
     }
@@ -149,7 +151,7 @@ struct Scanner {
               let program = executable(path, section: section) else { return nil }
         let link = FileState.read(program) == .link
         if link {
-            guard local(program), missingLinkTarget(program) != nil else { return nil }
+            guard local(program), missingLinkTarget(program, forReview: true) != nil else { return nil }
         } else {
             guard missingLocalFile(program) else { return nil }
         }
@@ -222,7 +224,7 @@ struct Scanner {
     }
 
     // A registry string alone must never authorize deleting a directory.
-    func trashedBundle(_ path: String) -> Finding? {
+    func trashedDirectoryIdentity(_ path: String) -> Move.Identity? {
         let trash = home + "/.Trash"
         guard path.hasPrefix(trash + "/"), path.hasSuffix(".app"), !path.contains(".app/"),
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
@@ -234,13 +236,17 @@ struct Scanner {
             parent += "/" + component
             guard FileState.read(parent) == .folder else { return nil }
         }
+        return try? Move.Identity(path)
+    }
+
+    func trashedBundle(_ path: String) -> Finding? {
+        guard let identity = trashedDirectoryIdentity(path) else { return nil }
         let info = path + "/Contents/Info.plist"
         guard FileState.read(path + "/Contents") == .folder, FileState.read(info) == .regular,
               let data = files.contents(atPath: info),
               let metadata = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               metadata["CFBundlePackageType"] as? String == "APPL",
-              let identifier = metadata["CFBundleIdentifier"] as? String, !identifier.isEmpty,
-              let identity = try? Move.Identity(path) else { return nil }
+              let identifier = metadata["CFBundleIdentifier"] as? String, !identifier.isEmpty else { return nil }
         return Finding(section: .apps, action: .deleteApp, path: path,
                        reason: "휴지통에 앱 본체가 남아 있습니다.", target: identifier, identity: identity)
     }

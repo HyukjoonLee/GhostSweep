@@ -76,6 +76,22 @@ struct Move {
     }
 }
 
+// A verified deletion may fail after Info.plist has already been removed.
+struct RemovalFailure: LocalizedError {
+    let path: String
+    let removal: Error
+    var restore: Error? = nil
+
+    var errorDescription: String? {
+        guard let restore = restore else { return removal.localizedDescription }
+        return """
+        삭제 실패 · \(removal.localizedDescription)
+        원래 위치로 복원 실패 · \(restore.localizedDescription)
+        임시 경로 · \(path)
+        """
+    }
+}
+
 extension Scanner {
     func moveToTrash(_ item: Finding) throws -> Move {
         let parent = (item.path as NSString).deletingLastPathComponent
@@ -113,21 +129,28 @@ extension Scanner {
     }
 
     private func removeProtectedApp(_ item: Finding, using operation: ((Finding) throws -> Void)?) throws {
-        guard let operation = operation else {
-            throw Issue("보호된 앱입니다. 관리자 인증을 선택하거나 Finder에서 해당 앱만 즉시 삭제하세요.")
-        }
         guard matchesTrashedBundle(item) else {
             throw Issue("선택한 앱이 변경되었습니다. 다시 검사해 주세요.")
         }
-        try operation(item)
-        guard FileState.read(item.path) == .absent else {
-            throw Issue("휴지통에 앱이 남아 있습니다. 다시 확인해 주세요.")
+        guard let operation = operation else {
+            throw Issue("보호된 앱입니다. 관리자 인증을 선택하거나 Finder에서 남은 항목을 확인하세요.")
+        }
+        do {
+            try operation(item)
+            guard FileState.read(item.path) == .absent else {
+                throw Issue("휴지통에 앱이 남아 있습니다. 다시 확인해 주세요.")
+            }
+        } catch {
+            // This operation runs in place. Staged failures must never use this shortcut.
+            if FileState.read(item.path) == .absent { return }
+            throw RemovalFailure(path: item.path, removal: error)
         }
     }
 
     func deleteFromTrash(_ item: Finding,
                          needsAuthorization: (String) -> Bool = ProtectedRemoval.required,
                          authorizedRemove: ((Finding) throws -> Void)? = nil,
+                         removeStaged: (String) throws -> Void = FileManager.default.removeItem(atPath:),
                          stage: (String, String) throws -> Void = Move.relocate) throws {
         guard matchesTrashedBundle(item) else {
             throw Issue("앱 위치나 내용이 바뀌었습니다. 다시 검사해 주세요.")
@@ -154,14 +177,14 @@ extension Scanner {
             guard matchesTrashedBundle(item, at: staged) else {
                 throw Issue("선택한 앱이 교체되었습니다.")
             }
-            try files.removeItem(atPath: staged)
-        } catch {
+            try removeStaged(staged)
+        } catch let removal {
             do {
                 try Move.relocate(staged, to: item.path)
             } catch {
-                throw Issue("이동 후 작업이 중단되었습니다. 휴지통에서 확인하세요. " + staged)
+                throw RemovalFailure(path: staged, removal: removal, restore: error)
             }
-            throw error
+            throw RemovalFailure(path: item.path, removal: removal)
         }
     }
 }

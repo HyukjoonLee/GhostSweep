@@ -84,6 +84,11 @@ func exercise() throws {
     try fm.createSymbolicLink(atPath: executableLink, withDestinationPath: apps + "/GoneTool")
     precondition(scanner.inspect(plist, section: .login)?.action == .review)
 
+    let relative = root + "/opt/homebrew/bin/relative"
+    try fm.createSymbolicLink(atPath: relative, withDestinationPath: "../Cellar/missing/bin/tool")
+    try service(plist, program: relative)
+    precondition(scanner.inspect(plist, section: .login)?.action == .review)
+
     let externalAgent = agents + "/external.plist"
     try fm.createSymbolicLink(atPath: externalAgent, withDestinationPath: external + "/agent.plist")
     precondition(scanner.inspect(externalAgent, section: .login) == nil)
@@ -153,7 +158,8 @@ func exercise() throws {
         throw Issue("취소")
     }, readRegistry: { "" }, rescan: { Report() })
     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: contents)
-    precondition(requested && fallback.manualDeletes == [loginOnlyPath])
+    precondition(requested && fallback.manualDeletes.map(\.path) == [loginOnlyPath])
+    precondition(!fallback.details.contains { $0.contains(Finding.refreshLoginItems) })
     let changed = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "changed.app"]
     let changedData = try PropertyListSerialization.data(fromPropertyList: changed, format: .xml, options: 0)
     let loginInfo = URL(fileURLWithPath: loginOnlyPath + "/Contents/Info.plist")
@@ -161,9 +167,61 @@ func exercise() throws {
     let stale = scanner.clean([loginItem], readRegistry: { "" }, rescan: { Report() })
     precondition(stale.manualDeletes.isEmpty && FileState.read(loginOnlyPath) == .folder)
     try encoded.write(to: loginInfo)
-    try scanner.deleteFromTrash(loginItem, needsAuthorization: { _ in false })
+    let standard = scanner.clean([loginItem], readRegistry: { "" }, rescan: { Report() })
+    precondition(standard.details.contains { $0.contains(Finding.refreshLoginItems) })
+    precondition(!standard.details.contains { $0.contains("로그인 기록 남음") })
     precondition(FileState.read(loginOnlyPath) == .absent)
     precondition(FileState.read(bundle) == .folder)
+
+    // Fail deterministically after removing metadata. No real permissions or user files.
+    func interruptedRemoval(loseParent: Bool) throws {
+        let parent = home + "/.Trash/Recovery-" + UUID().uuidString
+        let original = parent + "/Interrupted.app"
+        try folder(parent)
+        try fm.copyItem(atPath: bundle, toPath: original)
+        let finding = scanner.trashedBundle(original)!
+        let registry = "path: " + original + " (0x39)"
+        var attempted = ""
+        let outcome = scanner.clean([finding], removeStaged: { staged in
+            attempted = staged
+            try fm.removeItem(atPath: staged + "/Contents/Info.plist")
+            if loseParent { try fm.removeItem(atPath: parent) }
+            throw Issue("fixture: stopped")
+        }, readRegistry: { registry }, removeRegistration: { _ in
+            fatalError("A failed deletion cannot unregister an app")
+        }, rescan: {
+            var after = Report()
+            scanner.addRecords("URL: " + URL(fileURLWithPath: original).absoluteString,
+                               background: true, report: &after)
+            return after
+        })
+        precondition(!attempted.isEmpty)
+        let survivor = loseParent ? attempted : original
+        precondition(outcome.manualDeletes.map(\.path) == [survivor])
+        precondition(outcome.details.contains { $0.contains("fixture: stopped") })
+        precondition(!outcome.details.contains { $0.contains("정리 완료") || $0.contains("영구 삭제") })
+        precondition(FileState.read(survivor + "/Contents/Info.plist") == .absent)
+        precondition(scanner.trashedDirectoryIdentity(survivor) == finding.identity)
+        precondition(scanner.trashedBundle(survivor) == nil)
+        mustFail { try scanner.deleteFromTrash(finding) }
+        let reveal = outcome.manualDeletes[0]
+        precondition(reveal.canReveal(using: scanner))
+        let replacement = survivor + ".original"
+        try fm.moveItem(atPath: survivor, toPath: replacement)
+        try fm.copyItem(atPath: replacement, toPath: survivor)
+        precondition(!reveal.canReveal(using: scanner))
+        try fm.removeItem(atPath: survivor)
+        try fm.createSymbolicLink(atPath: survivor, withDestinationPath: replacement)
+        precondition(!reveal.canReveal(using: scanner))
+        if loseParent {
+            precondition(FileState.read(original) == .absent)
+            precondition(outcome.details.contains { $0.contains("복원 실패") && $0.contains(attempted) })
+        } else {
+            precondition(FileState.read(attempted) == .absent)
+        }
+    }
+    try interruptedRemoval(loseParent: false)
+    try interruptedRemoval(loseParent: true)
 
     var candidates = Report()
     scanner.addRecords(lsRecord, background: false, report: &candidates)
@@ -212,6 +270,7 @@ func exercise() throws {
     try scanner.deleteFromTrash(protected, needsAuthorization: { _ in true }, authorizedRemove: { item in
         precondition(item.path == protectedPath)
         try fm.removeItem(atPath: item.path)
+        throw Issue("fixture: completed before the authorization error was received")
     })
     precondition(FileState.read(protectedPath) == .absent)
     precondition(FileState.read(bundle) == .folder)
@@ -266,5 +325,5 @@ func exercise() throws {
 do {
     defer { try? fm.removeItem(atPath: root) }
     try exercise()
-    print("PASS • temporary app, agent, restore, collision, changed target, registry parsing, protected deletion, cancellation, staging denial, asynchronous removal, scoped login helpers")
+    print("PASS • temporary app, agent, restore, collision, changed target, registry parsing, protected deletion, cancellation, staging denial, asynchronous removal, scoped login helpers, interrupted removal and failed restoration")
 }

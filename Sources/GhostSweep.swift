@@ -21,7 +21,7 @@ final class Model: ObservableObject {
     @Published var search = ""
     @Published var results: [String] = []
     @Published var showingResults = false
-    @Published var manualDeletes: [String] = []
+    @Published var manualDeletes: [FinderCandidate] = []
 
     var filtered: [Finding] {
         let items = category == nil ? report.uniqueItems : report.items
@@ -345,6 +345,8 @@ struct Dashboard: View {
 
 struct ResultSheet: View {
     @ObservedObject var model: Model
+    @State private var changed = false
+
     var body: some View {
         Color.clear.sheet(isPresented: $model.showingResults) {
             VStack(alignment: .leading, spacing: 14) {
@@ -355,14 +357,24 @@ struct ResultSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !model.manualDeletes.isEmpty {
-                    Text("Finder에서 선택된 앱만 ⌥⌘⌫로 즉시 삭제한 뒤 다시 검사하세요.")
+                    Text("Finder에서 남은 항목과 위치를 확인하세요. 삭제 도중 일부 파일만 지워졌을 수 있습니다.")
+                    if changed {
+                        Text("남은 항목의 위치나 내용이 변경되었습니다. 다시 검사해 주세요.")
+                            .foregroundColor(.orange)
+                    }
                     Button("Finder에서 확인") {
-                        let urls = model.manualDeletes.map { URL(fileURLWithPath: $0) }
+                        let scanner = Scanner()
+                        guard model.manualDeletes.allSatisfy({ $0.canReveal(using: scanner) }) else {
+                            changed = true
+                            return
+                        }
+                        let urls = model.manualDeletes.map { URL(fileURLWithPath: $0.path) }
                         NSWorkspace.shared.activateFileViewerSelecting(urls)
                     }
                 }
                 Button("확인") { model.showingResults = false }.keyboardShortcut(.defaultAction)
             }.padding(22).frame(width: 590, height: 410)
+                .onAppear { changed = false }
         }
     }
 }
